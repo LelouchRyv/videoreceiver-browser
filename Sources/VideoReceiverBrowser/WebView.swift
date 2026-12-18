@@ -52,7 +52,11 @@ struct WebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        // Scripts must not open windows on their own; genuine target=_blank
+        // requests still reach the UI delegate and are filtered there.
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        AdBlock.installContentRuleList(on: webView)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
@@ -122,12 +126,30 @@ struct WebView: UIViewRepresentable {
             syncState(webView)
         }
 
-        /// Open target=_blank links in the same web view.
+        /// Block navigations to known ad / popunder networks. Everything
+        /// else (including file-host redirect chains) is allowed; downloads
+        /// are still caught by the navigationResponse policy below.
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let url = navigationAction.request.url, AdBlock.isBlockedDomain(url) {
+                decisionHandler(.cancel)
+            } else {
+                decisionHandler(.allow)
+            }
+        }
+
+        /// New-window requests (target=_blank / window.open) are loaded into
+        /// the same web view only when they stay on the same site or point at
+        /// a download-like file. Cross-domain normal pages are the popunder
+        /// signature — ignoring them keeps the current page in place instead
+        /// of being replaced by an ad page on every click.
         func webView(_ webView: WKWebView,
                      createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction,
                      windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+            if navigationAction.targetFrame == nil, let url = navigationAction.request.url,
+               AdBlock.shouldAllowNewWindow(url: url, currentURL: webView.url) {
                 webView.load(URLRequest(url: url))
             }
             return nil
