@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One saved page. Stored on-device only (UserDefaults JSON).
+/// One saved page (v0.2.0). Stored on-device only (UserDefaults JSON).
 struct FavoriteItem: Codable, Identifiable, Equatable {
     var id: UUID
     var title: String
