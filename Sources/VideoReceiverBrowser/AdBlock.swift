@@ -65,11 +65,12 @@ enum AdBlock {
         "media.net",
     ]
 
-    /// Extensions that indicate a direct file download. A new-window request
-    /// for one of these should be loaded so the existing download detection
-    /// (navigationResponse policy) can turn it into the confirmation sheet.
+    /// Extensions that indicate a direct file download. A main-frame
+    /// navigation or new-window request for one of these is turned into
+    /// the confirmation sheet by the download detection in WebView.swift
+    /// instead of being loaded (which would just start playback).
     static let downloadExtensions: Set<String> = [
-        "mp4", "mkv", "webm", "avi", "mov", "m4v", "ts",
+        "mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "m3u8",
         "mp3", "m4a", "flac", "wav", "ogg",
         "zip", "rar", "7z", "tar", "gz", "xz",
         "pdf", "epub", "iso", "dmg", "pkg", "apk", "ipa",
