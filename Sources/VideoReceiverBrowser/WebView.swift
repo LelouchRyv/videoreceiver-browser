@@ -6,6 +6,8 @@ final class BrowserModel: ObservableObject {
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published var isLoading: Bool = false
+    @Published var currentURL: URL? = nil
+    @Published var pageTitle: String = ""
 
     weak var webView: WKWebView?
     /// Called when a navigation response turns out to be a download.
@@ -86,6 +88,8 @@ struct WebView: UIViewRepresentable {
                 if let url = webView.url {
                     self.model.addressText = url.absoluteString
                 }
+                self.model.currentURL = webView.url
+                self.model.pageTitle = webView.title ?? ""
             }
         }
 
