@@ -16,6 +16,8 @@ targets:
       path: Sources/VideoReceiverBrowser/Info.plist
       properties:
         CFBundleDisplayName: VideoReceiver
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
