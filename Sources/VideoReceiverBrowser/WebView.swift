@@ -105,10 +105,40 @@ struct WebView: UIViewRepresentable {
             syncState(webView)
         }
 
-        /// The core of this app: a response the web view cannot display, or
-        /// one served as an attachment, is a download. Cancel the navigation
-        /// (nothing is saved on the iPhone) and hand the URL + suggested
-        /// file name to the confirmation sheet instead.
+        // MARK: - Download detection helpers
+
+        /// Only http/https URLs can be handed to the PC queue. blob: and
+        /// data: downloads exist only inside this web view, so they are
+        /// deliberately out of scope (no sheet, nothing queued).
+        private static func isQueueable(_ url: URL) -> Bool {
+            url.scheme == "http" || url.scheme == "https"
+        }
+
+        /// File name from the URL's last path component, percent-decoded.
+        private static func fileName(for url: URL) -> String {
+            let last = url.lastPathComponent
+            if !last.isEmpty, last != "/" {
+                return last.removingPercentEncoding ?? last
+            }
+            return "download"
+        }
+
+        /// Hands a detected download to the confirmation sheet. The sheet
+        /// still asks before anything is queued; nothing is saved locally.
+        private func presentDownload(url: URL, fileName: String) {
+            DispatchQueue.main.async { [weak self] in
+                self?.model.onDownload?(url, fileName)
+            }
+        }
+
+        /// The core of this app: a response the web view cannot display, one
+        /// served as an attachment, or a main-frame video/audio response is
+        /// a download. The media case matters because WKWebView *can* play
+        /// mp4 etc. inline — without it, sites whose download button ends
+        /// in a plain media URL just start playback and no sheet appears.
+        /// Sub-frame media (embedded players) is left alone. Cancel the
+        /// navigation (nothing is saved on the iPhone) and hand the URL +
+        /// suggested file name to the confirmation sheet instead.
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationResponse: WKNavigationResponse,
                      decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
@@ -118,11 +148,20 @@ struct WebView: UIViewRepresentable {
                let disposition = http.value(forHTTPHeaderField: "Content-Disposition") {
                 isAttachment = disposition.lowercased().contains("attachment")
             }
-            if (isAttachment || !navigationResponse.canShowMIMEType), let url = response.url {
+            let mimeType = response.mimeType?.lowercased() ?? ""
+            // blob:/data: media stays playable as before; it cannot be
+            // queued, so it is not treated as a download here.
+            let isMainFrameMedia = navigationResponse.isForMainFrame
+                && (response.url.map(Self.isQueueable) ?? false)
+                && (mimeType.hasPrefix("video/") || mimeType.hasPrefix("audio/"))
+            if isAttachment || !navigationResponse.canShowMIMEType || isMainFrameMedia {
                 decisionHandler(.cancel)
-                let name = response.suggestedFilename ?? "download"
-                DispatchQueue.main.async { [weak self] in
-                    self?.model.onDownload?(url, name)
+                if let url = response.url, Self.isQueueable(url) {
+                    var name = response.suggestedFilename ?? ""
+                    if name.isEmpty || name == "Unknown" {
+                        name = Self.fileName(for: url)
+                    }
+                    presentDownload(url: url, fileName: name)
                 }
             } else {
                 decisionHandler(.allow)
@@ -130,31 +169,56 @@ struct WebView: UIViewRepresentable {
             syncState(webView)
         }
 
-        /// Block navigations to known ad / popunder networks. Everything
-        /// else (including file-host redirect chains) is allowed; downloads
-        /// are still caught by the navigationResponse policy below.
+        /// Block navigations to known ad / popunder networks. A main-frame
+        /// navigation to a media/file extension is a download even before
+        /// the response arrives (address-bar entry, link tap, JS location
+        /// change all land here), so show the sheet immediately instead of
+        /// letting the web view start playing the file. Back/forward and
+        /// reload keep their existing behavior. Everything else (including
+        /// file-host redirect chains and HTML pages) is allowed; downloads
+        /// without a tell-tale extension are still caught by the
+        /// navigationResponse policy above.
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            if let url = navigationAction.request.url, AdBlock.isBlockedDomain(url) {
-                decisionHandler(.cancel)
-            } else {
+            guard let url = navigationAction.request.url else {
                 decisionHandler(.allow)
+                return
             }
+            if AdBlock.isBlockedDomain(url) {
+                decisionHandler(.cancel)
+                return
+            }
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+            let isHistoryOrReload = navigationAction.navigationType == .backForward
+                || navigationAction.navigationType == .reload
+            if isMainFrame, !isHistoryOrReload, Self.isQueueable(url),
+               AdBlock.looksLikeDownload(url) {
+                decisionHandler(.cancel)
+                presentDownload(url: url, fileName: Self.fileName(for: url))
+                return
+            }
+            decisionHandler(.allow)
         }
 
-        /// New-window requests (target=_blank / window.open) are loaded into
-        /// the same web view only when they stay on the same site or point at
-        /// a download-like file. Cross-domain normal pages are the popunder
-        /// signature — ignoring them keeps the current page in place instead
-        /// of being replaced by an ad page on every click.
+        /// New-window requests (target=_blank / window.open) pointing at a
+        /// media/file URL go straight to the confirmation sheet — loading
+        /// them into the web view would just start playback. Same-site
+        /// normal pages are loaded into the single web view as before.
+        /// Cross-domain normal pages are the popunder signature — ignoring
+        /// them keeps the current page in place instead of being replaced
+        /// by an ad page on every click.
         func webView(_ webView: WKWebView,
                      createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction,
                      windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if navigationAction.targetFrame == nil, let url = navigationAction.request.url,
-               AdBlock.shouldAllowNewWindow(url: url, currentURL: webView.url) {
-                webView.load(URLRequest(url: url))
+            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+                if Self.isQueueable(url), !AdBlock.isBlockedDomain(url),
+                   AdBlock.looksLikeDownload(url) {
+                    presentDownload(url: url, fileName: Self.fileName(for: url))
+                } else if AdBlock.shouldAllowNewWindow(url: url, currentURL: webView.url) {
+                    webView.load(URLRequest(url: url))
+                }
             }
             return nil
         }
