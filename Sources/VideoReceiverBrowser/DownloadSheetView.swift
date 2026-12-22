@@ -13,6 +13,7 @@ struct DownloadSheetView: View {
     let pending: PendingDownload
     let endpoint: String
     let passphrase: String
+    let destDir: String
     @ObservedObject var logStore: LogStore
     var onClose: () -> Void
 
@@ -21,6 +22,8 @@ struct DownloadSheetView: View {
     @State private var sending = false
     @State private var resultMessage: String? = nil
     @State private var resultIsError = false
+    @State private var probedFileName: String? = nil
+    @State private var storageText: String? = nil
 
     var body: some View {
         VStack(spacing: 20) {
@@ -28,12 +31,23 @@ struct DownloadSheetView: View {
             Image(systemName: "arrow.down.circle")
                 .font(.system(size: 40))
                 .foregroundStyle(.secondary)
-            Text(pending.fileName)
+            Text(probedFileName ?? pending.fileName)
                 .font(.headline)
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
             Text(sizeText)
                 .foregroundStyle(.secondary)
+            VStack(spacing: 4) {
+                Text("保存先: \(destDir)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let storageText {
+                    Text(storageText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
             if let resultMessage {
                 Text(resultMessage)
                     .font(.subheadline)
@@ -69,8 +83,28 @@ struct DownloadSheetView: View {
         }
         .padding(24)
         .task {
-            sizeBytes = await QueueClient.fetchSize(url: pending.url)
+            async let storageResult = QueueClient.fetchStorage(
+                endpoint: endpoint, passphrase: passphrase)
+            // Real size/name from the PC receiver first; fall back to a
+            // direct HEAD, then to "PC側で取得" as before.
+            if let probed = await QueueClient.probe(
+                endpoint: endpoint, passphrase: passphrase,
+                url: pending.url, fileName: pending.fileName) {
+                if let name = probed.file_name, !name.isEmpty {
+                    probedFileName = name
+                }
+                sizeBytes = probed.size_bytes
+            }
+            if sizeBytes == nil {
+                sizeBytes = await QueueClient.fetchSize(url: pending.url)
+            }
             sizeLoaded = true
+            if let storage = await storageResult, let free = storage.free_bytes {
+                let drive = storage.drive ?? "Dドライブ"
+                let freeText = ByteCountFormatter.string(
+                    fromByteCount: free, countStyle: .file)
+                storageText = "\(drive) 空き \(freeText)"
+            }
         }
     }
 
@@ -85,7 +119,7 @@ struct DownloadSheetView: View {
         sending = true
         let result = await QueueClient.addToQueue(
             endpoint: endpoint, passphrase: passphrase,
-            url: pending.url, fileName: pending.fileName)
+            url: pending.url, fileName: pending.fileName, destDir: destDir)
         sending = false
         switch result {
         case .success(let queueId):
